@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Runtime state (the demo ledger lives in instance/)
+instance/
+*.db
+*.sqlite3
+*.sqlite3-journal
+*.log
+
+# Local settings
+.env

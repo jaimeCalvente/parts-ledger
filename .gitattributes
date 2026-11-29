@@ -1,0 +1,6 @@
+* text=auto eol=lf
+
+# Sample PDFs are hand-built ASCII files; keep them byte-exact.
+*.pdf binary
+*.png binary
+*.mp4 binary

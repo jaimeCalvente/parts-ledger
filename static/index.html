@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parts Ledger | Accounts payable</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/desk.js"></script>
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="/" aria-label="Parts Ledger home"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>Parts Ledger</a>
+  <span class="top-context">ACCOUNTS PAYABLE</span>
+  <div class="top-actions"><button id="samples-toggle" class="top-button">Invoice queue</button><button id="upload" class="button primary" disabled><span aria-hidden="true">＋</span> Upload PDF</button><input id="file" type="file" accept="application/pdf,.pdf" hidden></div>
+</header>
+<div class="shell">
+ <aside class="sidebar">
+  <div class="sidebar-heading"><span>Invoice queue</span><span class="count" id="queue-count">0</span></div>
+  <nav id="queue" aria-label="Invoice queue"></nav>
+  <div class="sidebar-samples" hidden>
+   <div class="side-label">DEMO LIBRARY</div>
+   <div id="sample-list"></div>
+  </div>
+  <div class="sidebar-footer"><span class="online"></span> Local review workspace</div>
+ </aside>
+ <main id="main" aria-busy="true"></main>
+</div>
+<div id="announce" role="status" aria-live="polite"></div>
+<dialog id="dialog"><form id="edit-form"></form></dialog>
+</body>
+</html>
