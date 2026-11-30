@@ -1,0 +1,17 @@
+{
+  "supplier": "Atherton Components",
+  "currency": "GBP",
+  "catalogue": "catalogue.csv",
+  "orders": "orders.json",
+  "pdf_text_mode": "plain",
+  "layout": {
+    "supplier_marker": "^ATHERTON COMPONENTS LTD$",
+    "invoice_number": "^Invoice: *([^\\r\\n]+)$",
+    "purchase_order": "^Purchase order: *([^\\r\\n]+)$",
+    "invoice_currency": "^Currency: *([A-Z]{3}) *$",
+    "table_header": "^Code .*Unit \\(GBP\\)$",
+    "table_rule": "^-{68}$",
+    "table_end": "^Questions about this invoice",
+    "columns": {"code":[0,18], "description":[18,44], "quantity":[44,52], "unit_price":[52,null]}
+  }
+}

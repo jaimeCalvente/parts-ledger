@@ -1,0 +1,54 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 865 >>
+stream
+BT
+/F1 11 Tf
+21 TL
+55 725 Td
+(ATHERTON COMPONENTS LTD) Tj T*
+(TRADE SUPPLIES   /   ACCOUNTS RECEIVABLE) Tj T*
+() Tj T*
+(SUPPLIER INVOICE) Tj T*
+() Tj T*
+(Invoice: AC-7188) Tj T*
+(Purchase order: PO-1048) Tj T*
+(Currency: GBP) Tj T*
+() Tj T*
+(Code              Description               Quantity    Unit \(GBP\)) Tj T*
+(--------------------------------------------------------------------) Tj T*
+(BRG 6204 sealed   6204 sealed bearing              4          8.50) Tj T*
+(AC-F12            12 mm flange adapter            10         11.00) Tj T*
+(AC-GM8            M8 grease fitting               10          2.75) Tj T*
+(AC-R32            32 mm retaining clip             8          3.20) Tj T*
+(--------------------------------------------------------------------) Tj T*
+() Tj T*
+(Questions about this invoice? Contact Atherton Components credit control.) Tj T*
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000001157 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1225
+%%EOF

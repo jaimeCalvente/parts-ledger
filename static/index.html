@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Parts Ledger | Accounts payable</title>
+<link rel="stylesheet" href="/style.css">
+<script defer src="/desk.js"></script>
+</head>
+<body>
+<p id="demo-strip" class="demo-strip" hidden>Demo workspace. The supplier, parts and purchase orders are invented.</p>
+<header class="app-bar">
+  <a class="brand" href="/">Parts Ledger</a>
+  <span class="app-area">Accounts payable</span>
+  <div class="app-actions">
+    <button id="queue-toggle" class="bar-button" type="button" aria-controls="sidebar" aria-expanded="false">Queue</button>
+    <div class="menu" id="samples-menu" hidden>
+      <button id="samples-toggle" class="bar-button" type="button" aria-expanded="false" aria-controls="sample-list" aria-label="Sample invoices"><span class="wide-only">Sample invoices</span><span class="narrow-only">Samples</span><svg class="caret" viewBox="0 0 10 6" aria-hidden="true"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.5"/></svg></button>
+      <div id="sample-list" class="menu-list" hidden></div>
+    </div>
+    <button id="upload" class="button primary" type="button" disabled>Upload PDF</button>
+    <input id="file" type="file" accept="application/pdf,.pdf" hidden>
+  </div>
+</header>
+<div class="shell">
+  <aside class="sidebar" id="sidebar">
+    <h2 class="queue-title">Invoice queue <span id="queue-count">0</span></h2>
+    <nav id="queue" aria-label="Invoice queue"></nav>
+  </aside>
+  <main id="main" aria-busy="true"></main>
+</div>
+<div id="announce" role="status" aria-live="polite"></div>
+<dialog id="dialog"><form id="edit-form"></form></dialog>
+</body>
+</html>

@@ -1,0 +1,14 @@
+[project]
+name = "parts-ledger"
+version = "0.1.0"
+description = "Supplier invoice lines checked against purchase orders before CSV export"
+requires-python = ">=3.11"
+dependencies = [
+    "pypdf==7.1.1",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "ruff==0.17.6",
+]
