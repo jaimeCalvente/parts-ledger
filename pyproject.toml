@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "Supplier invoice lines checked against purchase orders before CSV export"
 requires-python = ">=3.11"
 dependencies = [
-    "pypdf==7.1.1",
+    "pypdf==7.2.0",
 ]
 
 [dependency-groups]
