@@ -257,3 +257,17 @@ dialog footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 
   .evidence-head, .evidence-row { grid-template-columns: 28px 32px minmax(0, 1fr); gap: 8px; }
   .lower { gap: 16px; margin-top: 18px; }
 }
+
+/* Industrial profile: routing labels, notes, waiting state */
+.state.waiting-for-goods-receipt::before { background: #7b8fa6; box-shadow: inset 0 0 0 2px #fff; outline: 1px solid #7b8fa6; }
+.badge.waiting-for-goods-receipt { background: #eef3f8; border-color: #c6d3e1; }
+.role { display: inline-block; margin-left: 6px; padding: 0 6px; border: 1px solid #c6d3e1; border-radius: 3px; background: #f3f6fa; color: #33475e; font-size: 11.5px; font-weight: 500; line-height: 18px; white-space: nowrap; vertical-align: 1px; }
+.line-table td.status .role { margin: 2px 0 4px 13px; }
+.note { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; white-space: normal; }
+.owners { color: inherit; font-size: 12.5px; }
+.issue-summary > .button { align-self: flex-start; margin-top: 4px; }
+.queue-meta.skonto { color: var(--amber); }
+#edit-form textarea[readonly] { font: 12.5px/1.45 var(--mono); }
+.line-table td.status { min-width: 200px; }
+.line-table td.status .flag { white-space: normal; align-items: baseline; }
+.line-table td.status .flag::before { transform: translateY(-1px); }

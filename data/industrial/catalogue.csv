@@ -1,0 +1,9 @@
+part,description,aliases,units,superseded_by,contract_price
+10041,Rillenkugellager 6205-2RS C3,BW-6205-2RS,PCE=1,,17.40
+10057,Radialwellendichtring 35x52x7 NBR,BW-RWDR-35527,PCE=1;BX=10,,3.80
+10102,"Getriebemotor 0,75 kW i=20",BW-GM075-20,PCE=1,,486.00
+10133,Induktiver Näherungsschalter M12 PNP,BW-NS-M12P,PCE=1,,24.90
+10149,SPS-Eingangsmodul 16DI 24 V DC (alt),BW-DI16-A,PCE=1,10150,
+10150,SPS-Eingangsmodul 16DI 24 V DC,BW-DI16-B,PCE=1,,132.00
+10166,Zahnriemen T10 1250 mm,BW-ZR-T10-1250,PCE=1,,41.50
+10172,Reflexlichtschranke 0-8 m,BW-LS-R8,PCE=1,,68.00

@@ -15,8 +15,10 @@ from urllib.request import Request, urlopen
 import app
 from make_samples import FIXTURES
 
-app.DEMO = True
-app.setup(app.ROOT / "data" / "demo.json")
+
+def setUpModule():
+    # The industrial tests switch the profile; put the small-business demo back before these run.
+    app.configure_demo("small-business")
 
 
 @contextmanager

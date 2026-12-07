@@ -1,11 +1,13 @@
 param(
     [int]$Port = 8112,
     [switch]$Demo,
+    [switch]$Industrial,
     [string]$Config
 )
 $ErrorActionPreference = 'Stop'
 $launchArgs = @('--port', $Port)
-if ($Demo) { $launchArgs += '--demo' }
+if ($Demo -and $Industrial) { $launchArgs += @('--demo', 'industrial') }
+elseif ($Demo) { $launchArgs += '--demo' }
 if ($Config) { $launchArgs += @('--config', [System.IO.Path]::GetFullPath($Config)) }
 Push-Location $PSScriptRoot
 try {

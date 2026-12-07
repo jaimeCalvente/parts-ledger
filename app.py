@@ -3,7 +3,10 @@ import csv
 import json
 import os
 import re
+import shutil
 import sqlite3
+import threading
+import time
 from argparse import ArgumentParser
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -18,18 +21,49 @@ from urllib.request import Request, urlopen
 
 from pypdf import PdfReader
 
+import industrial
+
 ROOT = Path(__file__).resolve().parent
 DEMO_DB = ROOT / "instance" / "ledger.sqlite3"
 DB = DEMO_DB
-SAMPLES = {
+SMALL_BUSINESS_SAMPLES = {
     "01-clean": "Clean invoice",
     "02-unknown-code": "Unknown supplier code",
     "03-price-discrepancy": "Price discrepancy",
     "04-missing-quantity": "Missing quantity",
     "05-corrected-copy": "Corrected supplier copy",
 }
+INDUSTRIAL_SAMPLES = {
+    "i01-clean": ("i01-clean.pdf", "Clean three-way match"),
+    "i02-price-above-po": ("i02-price-above-po.pdf", "Price above PO"),
+    "i03-corrected-copy": ("i03-corrected-copy.pdf", "Corrected supplier copy of i02"),
+    "i04-above-received": ("i04-above-received.pdf", "Billed above received"),
+    "i05-superseded-part": ("i05-superseded-part.pdf", "Superseded part number"),
+    "i06-unit-mismatch": ("i06-unit-mismatch.pdf", "Unit of measure mismatch"),
+    "i07-surcharges": ("i07-surcharges.pdf", "Freight and alloy surcharge"),
+    "i08-duplicate": ("i08-duplicate.pdf", "Same bill, new number"),
+    "i09-partial-1": ("i09-partial-1.pdf", "Partial delivery 1 of 2"),
+    "i10-partial-2": ("i10-partial-2.pdf", "Partial delivery 2 of 2"),
+    "i11-vat-error": ("i11-vat-error.pdf", "VAT error"),
+    "i12-xrechnung": ("i12-xrechnung.xml", "XRechnung e-invoice"),
+    "i13-zugferd": ("i13-zugferd.pdf", "ZUGFeRD e-invoice"),
+    "gr-update": ("gr-update.csv", "ERP export: goods receipt for i10"),
+}
+SAMPLES = SMALL_BUSINESS_SAMPLES
+SAMPLE_FILES = {name: f"{name}.pdf" for name in SAMPLES}
+SAMPLE_DIR = ROOT / "samples"
+WAITING = "Waiting for goods receipt"
+BLANK = bytes([0xEF, 0xBB, 0xBF, 0x20, 0x09, 0x0D, 0x0A])  # BOM and whitespace before XML
 DEMO = False
+INDUSTRIAL = False
 PROFILE = {}
+PROFILE_BASE = ROOT / "data"
+IND = {}
+EXTRA_RECEIPTS = []
+EXPORTS = None
+INBOX = None
+DATA_ERROR = None
+DATA_LOCK = threading.RLock()
 CATALOGUE = {}
 ALIASES = {}
 ORDERS = {}
@@ -44,11 +78,17 @@ class Problem(Exception):
         self.status = status
 
 
+def now():
+    return datetime.now(UTC)
+
+
 def setup(profile_path):
-    global PROFILE, CATALOGUE, ALIASES, ORDERS
+    global PROFILE, CATALOGUE, ALIASES, ORDERS, INDUSTRIAL, IND, PROFILE_BASE, INBOX
     profile = json.loads(profile_path.read_text(encoding="utf-8-sig"))
     if not isinstance(profile, dict):
         raise TypeError("The configuration must be a JSON object.")
+    if profile.get("profile", "small-business") not in ("small-business", "industrial"):
+        raise ValueError("profile must be 'small-business' or 'industrial'.")
     for field in ("supplier", "currency", "catalogue", "orders"):
         if not isinstance(profile.get(field), str) or not profile[field].strip():
             raise ValueError(f"Set {field} in the configuration.")
@@ -60,10 +100,29 @@ def setup(profile_path):
         raise ValueError("decimal_separator must be '.' or ','.")
     if profile.get("pdf_text_mode", "layout") not in ("plain", "layout"):
         raise ValueError("pdf_text_mode must be 'plain' or 'layout'.")
-    layout = profile["layout"]
+    if profile.get("profile") == "industrial":
+        if "layout" in profile:
+            validate_layout(profile["layout"], industrial_layout=True)
+        data = industrial.load(profile, profile_path.parent, EXTRA_RECEIPTS)
+        if profile.get("inbox") and not DEMO:
+            INBOX = (profile_path.parent / profile["inbox"]).resolve()
+        INDUSTRIAL, IND, PROFILE_BASE = True, data, profile_path.parent
+        PROFILE, ALIASES, ORDERS = profile, data["aliases"], data["orders"]
+        CATALOGUE = {part: {"part": part, "description": entry["description"], "units": list(entry["units"]),
+                            "superseded_by": entry["superseded_by"]} for part, entry in data["catalogue"].items()}
+        return
+    validate_layout(profile["layout"])
+    catalogue, orders = load_small_business(profile_path, profile)
+    INDUSTRIAL, IND = False, {}
+    PROFILE, CATALOGUE, ALIASES, ORDERS = profile, *catalogue, orders
+
+
+def validate_layout(layout, industrial_layout=False):
     for key in ("supplier_marker", "invoice_number", "purchase_order", "table_header", "table_end"):
         re.compile(layout[key], re.MULTILINE)
-    for key in ("invoice_number", "purchase_order", "invoice_currency", "net_total", "line_count"):
+    optional = ("vat_amount", "gross_total", "invoice_date", "discount_percent", "discount_until")
+    for key in ("invoice_number", "purchase_order", "invoice_currency", "net_total", "line_count",
+                *(optional if industrial_layout else ())):
         if key not in layout:
             if key in ("invoice_number", "purchase_order") or (key == "net_total" and not DEMO):
                 raise ValueError(f"Set layout.{key} to a regex with one capture group.")
@@ -73,11 +132,13 @@ def setup(profile_path):
     if "table_rule" in layout:
         re.compile(layout["table_rule"])
     columns = layout["columns"]
-    for key in ("code", "description", "quantity", "unit_price"):
+    for key in ("code", "description", "quantity", "unit_price", *(("uom",) if "uom" in columns else ())):
         start, end = columns[key]
         if type(start) is not int or start < 0 or (end is not None and (type(end) is not int or end <= start)):
             raise ValueError(f"Invalid index range for layout.columns.{key}.")
 
+
+def load_small_business(profile_path, profile):
     with (profile_path.parent / profile["catalogue"]).open(encoding="utf-8-sig", newline="") as file:
         reader = csv.DictReader(file)
         if not {"part", "description"}.issubset(reader.fieldnames or []):
@@ -113,7 +174,27 @@ def setup(profile_path):
             if qty is None or unit is None:
                 raise ValueError(f"PO {order} needs a whole quantity and a two-decimal unit price for {part}.")
             orders[order][part] = [qty, unit]
-    PROFILE, CATALOGUE, ALIASES, ORDERS = profile, catalogue, aliases, orders
+    return (catalogue, aliases), orders
+
+
+def configure_demo(name="small-business", workdir=None):
+    """Point the app at a bundled demo profile, its samples and a separate demo database."""
+    global DEMO, SAMPLES, SAMPLE_FILES, SAMPLE_DIR, DB, INBOX, EXPORTS, EXTRA_RECEIPTS
+    DEMO = True
+    if name == "industrial":
+        workdir = Path(workdir or ROOT / "instance" / "industrial")
+        SAMPLES = {key: label for key, (_, label) in INDUSTRIAL_SAMPLES.items()}
+        SAMPLE_FILES = {key: file for key, (file, _) in INDUSTRIAL_SAMPLES.items()}
+        SAMPLE_DIR = ROOT / "samples" / "industrial"
+        DB, INBOX, EXPORTS = workdir / "ledger.sqlite3", workdir / "inbox", workdir / "exports"
+        EXTRA_RECEIPTS = [str(EXPORTS / "*.csv")]
+        profile_path = ROOT / "data" / "industrial" / "demo.json"
+    else:
+        workdir = Path(workdir or ROOT / "instance")
+        SAMPLES, SAMPLE_FILES = SMALL_BUSINESS_SAMPLES, {key: f"{key}.pdf" for key in SMALL_BUSINESS_SAMPLES}
+        SAMPLE_DIR, DB, INBOX, EXPORTS, EXTRA_RECEIPTS = ROOT / "samples", workdir / "ledger.sqlite3", None, None, []
+        profile_path = ROOT / "data" / "demo.json"
+    setup(profile_path)
 
 
 def valid_identifier(value):
@@ -121,7 +202,7 @@ def valid_identifier(value):
 
 
 def timestamp():
-    return datetime.now(UTC).isoformat(timespec="seconds")
+    return now().isoformat(timespec="seconds")
 
 
 @contextmanager
@@ -145,6 +226,7 @@ def initialize():
         CREATE TABLE IF NOT EXISTS invoices (id INTEGER PRIMARY KEY, number TEXT UNIQUE, state TEXT);
         CREATE TABLE IF NOT EXISTS sources (digest TEXT PRIMARY KEY, invoice_id INTEGER, filename TEXT, pdf BLOB);
         CREATE TABLE IF NOT EXISTS postings (invoice_id INTEGER PRIMARY KEY, csv TEXT, posted_at TEXT);
+        CREATE TABLE IF NOT EXISTS learned_aliases (code TEXT PRIMARY KEY, part TEXT, invoice TEXT, saved_at TEXT);
         """)
         if not DEMO and not SETUP_ERROR:
             identity = (PROFILE["supplier"], PROFILE["currency"])
@@ -152,8 +234,18 @@ def initialize():
             if tuple(db.execute("SELECT supplier,currency FROM workspace WHERE id=1").fetchone()) != identity:
                 raise ValueError("The ledger belongs to a different supplier or currency. Use another workspace file.")
         count = db.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
+    for folder in (INBOX, EXPORTS):
+        if folder:
+            folder.mkdir(parents=True, exist_ok=True)
     if DEMO and not count:
-        load_sample("03-price-discrepancy")
+        if INDUSTRIAL:
+            for stale in EXPORTS.glob("*.csv"):
+                stale.unlink()  # A fresh demo ledger starts before the goods-receipt export arrives.
+            ensure_data()
+            load_sample("i01-clean")
+            load_sample("i02-price-above-po")
+        else:
+            load_sample("03-price-discrepancy")
 
 
 def number_value(value, decimal=False):
@@ -163,13 +255,31 @@ def number_value(value, decimal=False):
     return str(Decimal(value).quantize(Decimal("0.01"))) if decimal else int(value)
 
 
+def read_einvoice(blob):
+    try:
+        fields = industrial.parse_einvoice(blob, PROFILE)
+    except industrial.InvoiceError as error:
+        raise Problem(str(error)) from error
+    if not valid_identifier(fields["number"]):
+        raise Problem("The extracted invoice number is invalid.")
+    fields["supplier"] = PROFILE["supplier"]
+    return industrial.annotate(fields, IND, PROFILE)
+
+
 def extract(blob):
+    if INDUSTRIAL and len(blob) <= MAX_PDF and blob.lstrip(BLANK)[:1] == b"<":
+        return read_einvoice(blob)
     if len(blob) > MAX_PDF or not blob.startswith(b"%PDF-"):
-        raise Problem("Choose a PDF file up to 5 MB.")
+        raise Problem("Choose a PDF or e-invoice XML file up to 5 MB." if INDUSTRIAL else "Choose a PDF file up to 5 MB.")
     try:
         reader = PdfReader(BytesIO(blob))
         if reader.is_encrypted or len(reader.pages) > 30:
             raise Problem("Use an unencrypted invoice of up to 30 pages.")
+        embedded = industrial.find_attachment(reader) if INDUSTRIAL else None
+        if embedded:
+            return read_einvoice(embedded)
+        if "layout" not in PROFILE:
+            raise Problem("This workspace reads e-invoices only. Ask the supplier for XRechnung or ZUGFeRD.")
         mode = PROFILE.get("pdf_text_mode", "layout")
         pages = [page.extract_text(extraction_mode=mode) or "" for page in reader.pages]
     except Problem:
@@ -244,23 +354,53 @@ def extract(blob):
                 "unit": pdf_number(price, True), "part": ALIASES.get(code.casefold()),
                 "page": page, "source": raw,
             })
+            if INDUSTRIAL:
+                uom = raw[slice(*layout["columns"]["uom"])].strip().upper() if "uom" in layout["columns"] else ""
+                fields["lines"][-1]["uom"] = industrial_unit(uom) or None
         if not closed:
             raise Problem(f"Page {page} needs one readable table with its configured header and end marker.")
     if not fields["lines"]:
         raise Problem("No invoice lines were recognised in the supplier layout.")
     if "line_count" in layout and number_value(expected_count) != len(fields["lines"]):
         raise Problem("The extracted row count does not match the printed line count.")
+    if INDUSTRIAL:
+        for key, name in (("vat", "vat_amount"), ("gross", "gross_total")):
+            fields[key] = pdf_number(field(name), True) if name in layout else None
+        fields["invoice_date"] = pdf_date(field("invoice_date"))
+        percent, until = pdf_number(field("discount_percent"), True), pdf_date(field("discount_until"))
+        if percent and until:
+            fields["discount"] = {"percent": percent, "until": until}
+        fields["verified"] = "line_count" in layout and "net_total" in layout
+        fields["format"] = "PDF (supplier layout)"
+        industrial.annotate(fields, IND, PROFILE)
     return fields
+
+
+def industrial_unit(code):
+    codes = {key.upper(): value for key, value in PROFILE.get("unit_codes", {}).items()}
+    return codes.get(code.upper(), code.upper())
+
+
+def pdf_date(text):
+    try:
+        return industrial.parse_date(text, PROFILE.get("date_format", "%d.%m.%Y")) if text else None
+    except ValueError:
+        return None
 
 
 def load_sample(name):
     if not DEMO or name not in SAMPLES:
         raise Problem("Sample not found.", 404)
-    filename = f"{name}.pdf"
-    return ingest((ROOT / "samples" / filename).read_bytes(), filename)
+    filename = SAMPLE_FILES[name]
+    if filename.endswith(".csv"):
+        # A demo stand-in for the nightly ERP export landing in the exports folder.
+        shutil.copyfile(SAMPLE_DIR / filename, EXPORTS / filename)
+        settled = ensure_data()
+        return {"id": settled[0] if settled else None, "duplicate": False, "export": filename}
+    return ingest((SAMPLE_DIR / filename).read_bytes(), filename)
 
 
-def ingest(blob, filename):
+def ingest(blob, filename, origin="upload"):
     if SETUP_ERROR:
         raise Problem("Configure the catalogue, orders and supplier layout before uploading.", 409)
     digest = sha256(blob).hexdigest()
@@ -291,13 +431,132 @@ def ingest(blob, filename):
             cursor = db.execute("INSERT INTO invoices(number,state) VALUES (?,?)", (parsed["number"], "{}"))
             invoice_id = cursor.lastrowid
             history = []
-            event = "Supplier invoice received"
+            event = "Supplier invoice received" + (" from the inbox folder" if origin == "inbox" else "")
         history.append({"event": event, "at": timestamp(), "source": digest})
         parsed.update(status="In review", digest=digest, filename=filename, history=history)
+        if INDUSTRIAL:
+            parsed.update(received_at=timestamp(), touched=bool(existing))
+            for line in parsed["lines"]:
+                learned = None if line.get("charge") else db.execute(
+                    "SELECT part FROM learned_aliases WHERE code=?", ((line["code"] or "").casefold(),)).fetchone()
+                if learned and learned[0] in CATALOGUE:
+                    line.update(part=learned[0], learned=True)
         parsed["extracted"] = [line.copy() for line in parsed["lines"]]
         db.execute("INSERT INTO sources VALUES (?,?,?,?)", (digest, invoice_id, filename, blob))
         save(db, invoice_id, parsed)
+        if INDUSTRIAL and not existing:
+            settle(db, invoice_id, parsed)
     return {"id": invoice_id, "duplicate": False}
+
+
+def industrial_context(db, invoice_id, invoice):
+    """What other invoices for the same PO already billed, and which of them look like the same bill."""
+    invoiced, duplicates = {}, []
+    signature = industrial.billed_signature(invoice)
+    for row in db.execute("SELECT id,state FROM invoices WHERE id IS NOT ?", (invoice_id,)):
+        other = json.loads(row["state"])
+        if not other or other.get("po") != invoice.get("po"):
+            continue
+        if other["status"] == "Approved":
+            for line in other.get("approved_review", {}).get("lines", []):
+                if line.get("po_part") and line.get("qty_base") is not None:
+                    invoiced[line["po_part"]] = invoiced.get(line["po_part"], 0) + line["qty_base"]
+        if industrial.billed_signature(other) == signature:
+            duplicates.append(other["number"])
+    return {"invoiced": invoiced, "duplicates": duplicates}
+
+
+def settle(db, invoice_id, invoice):
+    """The system's own decision on an untouched invoice: approve it, let it wait, or route it to people."""
+    check = review(json.loads(json.dumps(invoice)), db, invoice_id)
+    before = invoice["status"]
+    if check["ready"] and PROFILE.get("auto_approve") and invoice.get("verified") and not invoice.get("touched"):
+        post(db, invoice_id, invoice, check, "system")
+        event = "Approved automatically: clean three-way match"
+    elif check["waiting_until"] and not invoice.get("touched"):
+        invoice["status"] = WAITING
+        event = None if before == WAITING else (
+            f"Waiting for goods receipt until {check['waiting_until']}; checked again with every receipts export")
+    else:
+        invoice["status"] = "In review" if before == WAITING else before
+        roles = ", ".join(check["waiting_on"]) or "AP clerk"
+        event = f"Goods receipt still missing after {PROFILE.get('gr_wait_days', 0)} days. Routed to {roles}" if (
+            before == WAITING) else f"Routed to {roles}"
+        if check["ready"]:
+            event = "Ready for approval" + ("" if invoice.get("verified") else ": count the item rows on the PDF")
+    if event:
+        invoice["history"].append({"event": event, "at": timestamp()})
+    save(db, invoice_id, invoice)
+    return invoice
+
+
+def recheck_waiting():
+    """Re-run the match for invoices waiting on goods receipts; returns the ids that changed status."""
+    changed = []
+    if not INDUSTRIAL:
+        return changed
+    with connect(write=True) as db:
+        for row in db.execute("SELECT id,state FROM invoices").fetchall():
+            invoice = json.loads(row["state"])
+            if invoice.get("status") == WAITING and settle(db, row["id"], invoice)["status"] != WAITING:
+                changed.append(row["id"])
+    return changed
+
+
+def ensure_data(force=False):
+    """Reload the ERP exports when a file changed, then re-check waiting invoices."""
+    global IND, ALIASES, ORDERS, DATA_ERROR
+    if not INDUSTRIAL:
+        return []
+    with DATA_LOCK:
+        current = industrial.signature(industrial.sources(PROFILE, PROFILE_BASE, EXTRA_RECEIPTS))
+        if current != IND.get("signature") or force:
+            try:
+                data = industrial.load(PROFILE, PROFILE_BASE, EXTRA_RECEIPTS)
+            except (OSError, ValueError, KeyError, TypeError, csv.Error) as error:
+                DATA_ERROR = f"ERP export not loaded, still using the previous data: {error}"
+                IND = {**IND, "signature": current}
+                return []
+            DATA_ERROR = None
+            IND, ALIASES, ORDERS = data, data["aliases"], data["orders"]
+        return recheck_waiting()
+
+
+def scan_inbox(min_age=2.0):
+    """Load every PDF or XML in the inbox folder, then file it under processed/ or rejected/."""
+    if not INBOX or SETUP_ERROR or not INBOX.is_dir():
+        return []
+    results = []
+    for path in sorted(INBOX.iterdir()):
+        if not path.is_file() or path.suffix.lower() not in (".pdf", ".xml"):
+            continue
+        if time.time() - path.stat().st_mtime < min_age:
+            continue  # Still being written by the mail rule or scanner.
+        stamp = now().strftime("%Y%m%dT%H%M%S")
+        try:
+            result = ingest(path.read_bytes(), path.name, origin="inbox")
+            target = INBOX / "processed"
+        except Problem as error:
+            result = {"error": str(error)}
+            target = INBOX / "rejected"
+        target.mkdir(exist_ok=True)
+        destination = target / f"{stamp}-{path.name}"
+        shutil.move(path, destination)
+        if "error" in result:
+            destination.with_name(destination.name + ".reason.txt").write_text(result["error"] + "\n", encoding="utf-8")
+        results.append({"file": path.name, **result})
+    return results
+
+
+def watch(interval):
+    while True:
+        try:
+            ensure_data()
+            scan_inbox()
+            recheck_waiting()
+        except (OSError, sqlite3.Error, Problem) as error:
+            print(f"Background check failed: {error}", flush=True)
+        time.sleep(interval)
 
 
 def billed_content(invoice, lines):
@@ -362,7 +621,10 @@ def money(value):
     return str(value.quantize(Decimal("0.01")))
 
 
-def review(invoice):
+def review(invoice, db=None, invoice_id=None):
+    if INDUSTRIAL:
+        context = industrial_context(db, invoice_id, invoice) if db is not None else None
+        return industrial.review(invoice, IND, PROFILE, context, today=now().date(), suggest=suggest)
     order = invoice.get("approved_order", ORDERS.get(invoice["po"], {}))
     order_currency = invoice.get("approved_currency", PROFILE.get("currency"))
     header_issues = []
@@ -424,14 +686,44 @@ def review(invoice):
     return invoice
 
 
-def accounting_csv(invoice):
+def accounting_csv(invoice, approved_by="clerk"):
     result = StringIO(newline="")
     writer = csv.writer(result)
+    if INDUSTRIAL:
+        writer.writerows(industrial.posting_rows(invoice, approved_by))
+        return result.getvalue()
     writer.writerow(["invoice_number", "purchase_order", "currency", "line_number", "part", "quantity", "unit_price", "line_total"])
     for number, line in enumerate(invoice["lines"], 1):
         writer.writerow([invoice["number"], invoice["po"], invoice["currency"], number,
                          line["part"], line["qty"], line["unit"], line["billed"]])
     return result.getvalue()
+
+
+def post(db, invoice_id, current, check, approved_by):
+    db.execute("INSERT INTO postings VALUES (?,?,?)", (invoice_id, accounting_csv(check, approved_by), timestamp()))
+    if INDUSTRIAL:
+        current["approved_review"] = {key: check[key] for key in industrial.REVIEW_KEYS}
+        current["approved_by"] = approved_by
+    else:
+        current["approved_order"] = ORDERS.get(current["po"], {})
+    current["approved_currency"] = PROFILE["currency"]
+    current["status"] = "Approved"
+
+
+def remember(db, invoice, line, part):
+    """Save a person's catalogue decision for this supplier code; returns a history note."""
+    code = (line.get("code") or "").strip()
+    if not (INDUSTRIAL and PROFILE.get("learn_aliases") and code and part) or line.get("charge"):
+        return ""
+    key = code.casefold()
+    saved = db.execute("SELECT part FROM learned_aliases WHERE code=?", (key,)).fetchone()
+    if part == ALIASES.get(key) and not CATALOGUE[part]["superseded_by"]:
+        db.execute("DELETE FROM learned_aliases WHERE code=?", (key,))
+        return ""
+    if saved and saved[0] == part:
+        return ""
+    db.execute("INSERT OR REPLACE INTO learned_aliases VALUES (?,?,?,?)", (key, part, invoice["number"], timestamp()))
+    return f"; rule saved: supplier code {code} means {part}"
 
 
 def update(invoice_id, payload):
@@ -462,6 +754,13 @@ def update(invoice_id, payload):
             line.update(code=code, description=description, part=part or ALIASES.get(code.casefold()),
                         qty=parsed_qty, unit=parsed_unit)
             event = f"Line {index + 1} reviewed"
+            if INDUSTRIAL:
+                if "uom" in payload:
+                    line["uom"] = industrial_unit(str(payload.get("uom") or "").strip()[:6]) or None
+                if line.get("charge"):
+                    line["part"] = None
+                line["learned"] = False
+                event += remember(db, current, line, part)
         elif action == "header":
             current["po"] = str(payload.get("po", "")).strip().upper()[:100]
             current["currency"] = str(payload.get("currency", "")).strip().upper()[:3]
@@ -473,28 +772,30 @@ def update(invoice_id, payload):
             current["status"] = "On hold"
             event = "Held: " + note
         elif action == "resume":
-            if current["status"] != "On hold":
+            if current["status"] not in ("On hold", WAITING):
                 raise Problem("This invoice is already in review.")
+            event = "Review resumed" if current["status"] == "On hold" else "Taken into review before the goods receipt"
             current["status"] = "In review"
-            event = "Review resumed"
         elif action == "approve":
-            if not DEMO and number_value(payload.get("verified_count")) != len(current["lines"]):
+            count_needed = not DEMO and not current.get("verified")
+            if count_needed and number_value(payload.get("verified_count")) != len(current["lines"]):
                 raise Problem("Count the item rows on the original PDF and enter the matching count.", 409)
-            check = review(json.loads(json.dumps(current)))
+            check = review(json.loads(json.dumps(current)), db, invoice_id)
             if current["status"] != "In review" or not check["ready"]:
                 raise Problem("Resolve every exception and resume review before approving.", 409)
-            db.execute("INSERT INTO postings VALUES (?,?,?)", (invoice_id, accounting_csv(check), timestamp()))
-            current["approved_order"] = ORDERS.get(current["po"], {})
-            current["approved_currency"] = PROFILE["currency"]
-            current["status"] = "Approved"
+            post(db, invoice_id, current, check, "clerk")
             event = "Approved for accounting"
-            if not DEMO:
+            if count_needed:
                 event += f" after verifying {len(current['lines'])} source rows"
         else:
             raise Problem("Unknown review action.")
+        if INDUSTRIAL and action != "approve":
+            current["touched"] = True
+            if current["status"] == WAITING:
+                current["status"] = "In review"
         current["history"].append({"event": event, "at": timestamp()})
         save(db, invoice_id, current)
-        return review(current)
+        return review(current, db, invoice_id)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -540,27 +841,44 @@ class Handler(BaseHTTPRequestHandler):
             mime = {"index.html": "text/html", "style.css": "text/css", "desk.js": "text/javascript"}[name]
             return self.output((ROOT / "static" / name).read_bytes(), mime + "; charset=utf-8")
         if path == "/api/desk":
+            if not SETUP_ERROR:
+                ensure_data()
             with connect() as db:
                 invoices = []
                 for row in db.execute("SELECT id,state FROM invoices ORDER BY id DESC"):
                     invoice = json.loads(row["state"])
-                    invoices.append({key: invoice[key] for key in ("number", "po", "status", "filename")} | {"id": row["id"], "supplier": invoice.get("supplier", PROFILE.get("supplier"))})
+                    invoices.append({key: invoice[key] for key in ("number", "po", "status", "filename")} | {
+                        "id": row["id"], "supplier": invoice.get("supplier", PROFILE.get("supplier")),
+                        "discount_until": (invoice.get("discount") or {}).get("until"),
+                        "approved_by": invoice.get("approved_by")})
+            if INDUSTRIAL:
+                # Open invoices first, the nearest early-payment discount at the top.
+                invoices.sort(key=lambda entry: (entry["status"] == "Approved", entry["discount_until"] or "9999"))
             return self.json_output({
                 "invoices": invoices, "samples": SAMPLES if DEMO else {}, "catalogue": CATALOGUE,
                 "orders": list(ORDERS), "model": bool(MODEL), "demo": DEMO, "setup_error": SETUP_ERROR,
                 "supplier": PROFILE.get("supplier"), "currency": PROFILE.get("currency"),
+                "profile": "industrial" if INDUSTRIAL else "small-business", "data_error": DATA_ERROR,
+                "sample_files": SAMPLE_FILES if DEMO else {}, "inbox": str(INBOX) if INBOX else None,
+                "units": {part: entry.get("units", []) for part, entry in CATALOGUE.items()},
             })
-        match = re.fullmatch(r"/samples/([\w-]+)\.pdf", path)
-        if match and DEMO and match[1] in SAMPLES:
-            return self.output((ROOT / "samples" / f"{match[1]}.pdf").read_bytes(),
-                               "application/pdf", filename=f"{match[1]}.pdf")
+        match = re.fullmatch(r"/samples/([\w.-]+)", path)
+        if match and DEMO and match[1] in SAMPLE_FILES.values():
+            mime = {".pdf": "application/pdf", ".xml": "application/xml", ".csv": "text/csv"}[Path(match[1]).suffix]
+            return self.output((SAMPLE_DIR / match[1]).read_bytes(), mime, filename=match[1])
+        match = re.fullmatch(r"/api/invoices/(\d+)/supplier-request", path)
+        if match and INDUSTRIAL:
+            with connect() as db:
+                invoice = get(db, int(match[1]))
+                return self.json_output({"draft": industrial.supplier_request(
+                    review(invoice, db, int(match[1])), PROFILE)})
         match = re.fullmatch(r"/api/invoices/(\d+)(/export)?", path)
         if match:
             invoice_id = int(match[1])
             with connect() as db:
                 invoice = get(db, invoice_id)
                 if not match[2]:
-                    return self.json_output(review(invoice))
+                    return self.json_output(review(invoice, db, invoice_id))
                 posting = db.execute("SELECT csv FROM postings WHERE invoice_id=?", (invoice_id,)).fetchone()
                 if not posting:
                     raise Problem("Approve the reconciled invoice before exporting.", 409)
@@ -571,7 +889,9 @@ class Handler(BaseHTTPRequestHandler):
             with connect() as db:
                 found = db.execute("SELECT pdf FROM sources WHERE digest=?", (match[1],)).fetchone()
                 if found:
-                    return self.output(found["pdf"], "application/pdf")
+                    # E-invoice XML is shown as plain text, never rendered by the browser.
+                    pdf = found["pdf"].startswith(b"%PDF-")
+                    return self.output(found["pdf"], "application/pdf" if pdf else "text/plain; charset=utf-8")
         raise Problem("Page not found.", 404)
 
     def do_POST(self):
@@ -609,29 +929,33 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     parser = ArgumentParser(description="Parts Ledger local invoice review desk")
     parser.add_argument("--port", type=int, default=8112)
-    parser.add_argument("--demo", action="store_true", help="Use the bundled samples and separate demo database")
+    parser.add_argument("--demo", nargs="?", const="small-business", choices=("small-business", "industrial"),
+                        help="Use the bundled samples and a separate demo database (default: small-business)")
     parser.add_argument("--config", type=Path, help="Workspace settings file for real invoices")
+    parser.add_argument("--poll", type=float, default=10, help="Seconds between inbox and ERP export checks")
     config = parser.parse_args()
-    DEMO = config.demo
-    if DEMO and config.config:
+    if config.demo and config.config:
         parser.error("--config is for the live workspace")
-    local_home = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
-    profile_path = ROOT / "data" / "demo.json" if DEMO else (
-        config.config or local_home / "Parts Ledger" / "workspace.json").expanduser().resolve()
-    if not DEMO:
+    if config.demo:
+        configure_demo(config.demo)
+    else:
+        local_home = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
+        profile_path = (config.config or local_home / "Parts Ledger" / "workspace.json").expanduser().resolve()
         if profile_path.is_relative_to(ROOT):
             parser.error("Keep live workspace settings outside the repository")
         DB = profile_path.with_suffix(".ledger.sqlite3")
-    try:
-        setup(profile_path)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError, re.error) as error:
-        if DEMO:
-            raise
-        SETUP_ERROR = f"{profile_path}: {error}"
+        try:
+            setup(profile_path)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, re.error, csv.Error) as error:
+            SETUP_ERROR = f"{profile_path}: {error}"
     try:
         initialize()
     except (ValueError, OSError, sqlite3.Error) as error:
         parser.error(str(error))
+    if INDUSTRIAL or INBOX:
+        threading.Thread(target=watch, args=(max(config.poll, 1),), daemon=True).start()
+        if INBOX:
+            print(f"Watching {INBOX} for supplier invoices", flush=True)
     server = ThreadingHTTPServer(("127.0.0.1", config.port), Handler)
     print(f"Parts Ledger available at http://127.0.0.1:{config.port}", flush=True)
     try:

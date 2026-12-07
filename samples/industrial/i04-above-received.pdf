@@ -1,0 +1,59 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 1136 >>
+stream
+BT
+/F1 9 Tf
+13 TL
+55 790 Td
+(BRENNWALD INDUSTRIETECHNIK GMBH) Tj T*
+(Wälzlager · Antriebstechnik · Sensorik · Automatisierung) Tj T*
+() Tj T*
+(RECHNUNG) Tj T*
+() Tj T*
+(Rechnungsnummer: BW-2611-0425) Tj T*
+(Rechnungsdatum: 24.11.2026) Tj T*
+(Bestellnummer: 4500011204) Tj T*
+(Währung: EUR) Tj T*
+(Kunde: Talbach Verpackungswerke GmbH, Werk Talbach) Tj T*
+() Tj T*
+(Pos Artikel            Bezeichnung                        Menge ME       Preis        Betrag) Tj T*
+(--------------------------------------------------------------------------------------------) Tj T*
+(  1 BW-NS-M12P         Induktiver Näherungsschalter M12      12 PCE      24,90        298,80) Tj T*
+(  2 BW-ZR-T10-1250     Zahnriemen T10 1250 mm                 2 PCE      41,50         83,00) Tj T*
+(--------------------------------------------------------------------------------------------) Tj T*
+(Anzahl Positionen: 2) Tj T*
+(Nettobetrag: 381,80) Tj T*
+(Umsatzsteuer 19 %: 72,54) Tj T*
+(Gesamtbetrag: 454,34) Tj T*
+(Zahlungsbedingungen: 2 % Skonto bis 08.12.2026, netto bis 24.12.2026) Tj T*
+() Tj T*
+(Bitte geben Sie bei Zahlung die Rechnungsnummer an.) Tj T*
+ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>
+endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000001429 00000 n 
+trailer
+<< /Size 6 /Root 1 0 R >>
+startxref
+1524
+%%EOF
