@@ -268,6 +268,25 @@ class Industrial(unittest.TestCase):
             # The same receipt in two overlapping exports counts once, so nothing is received twice.
             self.assertEqual(sum(receipt["qty"] for receipt in app.IND["receipts"]["4500011209"]["10102"]), 3)
 
+    def test_backup_copies_the_ledger_and_keeps_the_newest(self):
+        with plant_desk() as desk:
+            target = desk.folder / "backups"
+            workspace = app.ROOT / "data" / "industrial" / "demo.json"
+            for day in ("2026-12-05", "2026-12-06", "2026-12-07"):
+                with patch.object(app, "now", clock(day)):
+                    latest = app.backup(workspace, target, keep=2)
+            self.assertEqual(sorted(path.name for path in target.iterdir()), ["20261206-090000", "20261207-090000"])
+            self.assertEqual(sorted(path.name for path in latest.iterdir()),
+                             ["catalogue.csv", "demo.json", "ledger.sqlite3"])
+            copy = app.sqlite3.connect(latest / "ledger.sqlite3")
+            try:
+                self.assertEqual(copy.execute("SELECT COUNT(*) FROM invoices").fetchone()[0], 2)
+                self.assertEqual(copy.execute("SELECT COUNT(*) FROM postings").fetchone()[0], 1)
+            finally:
+                copy.close()
+            with self.assertRaises(ValueError):
+                app.backup(workspace, target, keep=0)
+
     def test_contract_price_and_currency_checks(self):
         with TemporaryDirectory() as directory:
             app.configure_demo("industrial", directory)

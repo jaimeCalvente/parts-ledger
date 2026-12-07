@@ -559,6 +559,34 @@ def watch(interval):
         time.sleep(interval)
 
 
+def backup(profile_path, target, keep=30):
+    """Copy the ledger (safely, while the desk runs), the workspace file and the catalogue into a dated folder."""
+    if not DB.exists():
+        raise FileNotFoundError(f"No ledger at {DB}.")
+    if keep < 1:
+        raise ValueError("Keep at least one backup.")
+    folder = Path(target) / now().strftime("%Y%m%d-%H%M%S")
+    folder.mkdir(parents=True)
+    source, copy = sqlite3.connect(DB), sqlite3.connect(folder / DB.name)
+    try:
+        source.backup(copy)  # SQLite's online backup: consistent even while the server is writing.
+    finally:
+        source.close()
+        copy.close()
+    shutil.copy2(profile_path, folder / profile_path.name)
+    try:
+        catalogue = json.loads(profile_path.read_text(encoding="utf-8-sig")).get("catalogue")
+        if catalogue and (profile_path.parent / catalogue).is_file():
+            shutil.copy2(profile_path.parent / catalogue, folder / Path(catalogue).name)
+    except (OSError, ValueError, AttributeError):
+        pass  # The ledger is what matters; a broken workspace file is still copied above.
+    dated = sorted(path for path in Path(target).iterdir()
+                   if path.is_dir() and re.fullmatch(r"[0-9]{8}-[0-9]{6}", path.name))
+    for old in dated[:-keep]:
+        shutil.rmtree(old)
+    return folder
+
+
 def billed_content(invoice, lines):
     """What the supplier actually charged, ignoring file bytes and reviewer edits."""
     return (
@@ -933,9 +961,13 @@ if __name__ == "__main__":
                         help="Use the bundled samples and a separate demo database (default: small-business)")
     parser.add_argument("--config", type=Path, help="Workspace settings file for real invoices")
     parser.add_argument("--poll", type=float, default=10, help="Seconds between inbox and ERP export checks")
+    parser.add_argument("--backup", type=Path, help="Back up the live ledger into this folder, then exit")
+    parser.add_argument("--keep", type=int, default=30, help="Dated backups to keep (with --backup)")
     config = parser.parse_args()
     if config.demo and config.config:
         parser.error("--config is for the live workspace")
+    if config.backup and config.demo:
+        parser.error("--backup is for the live workspace")
     if config.demo:
         configure_demo(config.demo)
     else:
@@ -944,6 +976,12 @@ if __name__ == "__main__":
         if profile_path.is_relative_to(ROOT):
             parser.error("Keep live workspace settings outside the repository")
         DB = profile_path.with_suffix(".ledger.sqlite3")
+        if config.backup:
+            try:
+                print(f"Backed up to {backup(profile_path, config.backup.expanduser().resolve(), config.keep)}")
+            except (OSError, ValueError, sqlite3.Error) as error:
+                parser.exit(1, f"Backup failed: {error}\n")
+            raise SystemExit(0)
         try:
             setup(profile_path)
         except (OSError, ValueError, KeyError, TypeError, AttributeError, re.error, csv.Error) as error:

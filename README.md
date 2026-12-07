@@ -248,6 +248,16 @@ Master data comes from the plant's own exports instead of hand-made files. The w
 
 The settings that matter are `"profile": "industrial"`, `vat_rate`, `price_tolerance`, `accept_underbilling`, `auto_approve`, `gr_wait_days`, `learn_aliases`, `charges` (supplier codes of freight and surcharges) and `unit_codes` (UN/ECE codes such as `H87` to your units). Run a live workspace exactly like the small-business one, with `--config`.
 
+### Running it in a plant
+
+[docs/plant-install.md](docs/plant-install.md) sets the industrial version up on one Windows PC or server: `deploy/install-plant.ps1` creates the data folder (workspace, catalogue, `inbox`, `exports`, `backups`, `logs`), prepares a self-contained Python environment with uv, and registers two scheduled tasks under the LOCAL SERVICE account: the desk at startup, restarted if it stops, and a nightly backup. Run it with `-WhatIf` first to see every step. The guide also covers the go-live checklist (shadow mode with `auto_approve` off first), restoring a backup, updates and rollback.
+
+A backup can also be taken by hand while the desk runs. It uses SQLite's online backup and keeps the newest `--keep` dated folders:
+
+```bash
+uv run app.py --config /path/to/workspace.json --backup /path/to/backups --keep 30
+```
+
 Not in this version: role logins and approval limits, a live ERP connection, reading a mailbox directly, credit notes, allowances in e-invoices, price units (per 100), fractional quantities and multi-currency conversion. XML with a DOCTYPE is refused, and e-invoice XML is only ever shown as plain text.
 
 ## Tests
@@ -264,14 +274,15 @@ The tests run the real HTTP server against a temporary database. The four small-
 - a manual line correction that keeps the original extracted row and source text;
 - the optional Ollama request, with the HTTP call mocked.
 
-The eleven industrial tests cover:
+The twelve industrial tests cover:
 
 - each industrial sample raising exactly its issue and role, with the tolerance note and the unit conversion;
 - the clean invoice posting itself with goods-receipt numbers in the CSV, the buyer's variance, the supplier request draft, hold and corrected copy;
 - the duplicate under a new number, the partial delivery waiting for the goods-receipt export, and the wait expiring to the maintenance planner (with the clock fixed);
 - a confirmed match and a superseded part becoming rules, and the next invoice matching on its own;
 - XRechnung and ZUGFeRD reading, and refusing XML with a DOCTYPE, another seller or a credit note;
-- the inbox folder filing every document, a broken ERP export keeping the previous data, overlapping exports counting a receipt once, and the contract-price and currency checks.
+- the inbox folder filing every document, a broken ERP export keeping the previous data, overlapping exports counting a receipt once, and the contract-price and currency checks;
+- a backup taken while the desk holds the ledger, and old backups pruned down to the number kept.
 
 ## Limits
 
