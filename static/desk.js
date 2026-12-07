@@ -158,7 +158,7 @@ function render() {
       <section class="panel history-panel" aria-labelledby="history-title">
         <div class="panel-head"><h2 id="history-title">History</h2></div>
         <ol class="history">${invoice.history.slice().reverse().map(entry => `
-          <li><span class="event">${esc(entry.event)}${entry.source ? ` <a href="/api/source/${entry.source}" target="_blank" rel="noopener">View copy</a>` : ""}</span>
+          <li><span class="event">${esc(entry.event)}${entry.by ? ` <span class="by">by ${esc(entry.by)}</span>` : ""}${entry.source ? ` <a href="/api/source/${entry.source}" target="_blank" rel="noopener">View copy</a>` : ""}</span>
           <time datetime="${esc(entry.at)}">${esc(new Date(entry.at).toLocaleString(navigator.language, {dateStyle: "medium", timeStyle: "short"}))}</time></li>`).join("")}</ol>
       </section>
     </div>`;

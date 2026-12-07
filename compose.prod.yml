@@ -1,0 +1,41 @@
+# A plant server: the Parts Ledger image from GitHub's container registry, run by commit hash.
+# On the server this file sits in /srv/parts-ledger next to .env (mode 600, never committed) and data/.
+# There is no proxy in this file: the plant's own reverse proxy (with its TLS certificate and sign-in) is the
+# only way in, and it reaches the desk on PARTS_LEDGER_PUBLISH. .env holds the app's settings and the values
+# this file reads:
+#   PARTS_LEDGER_IMAGE    ghcr.io/<owner>/parts-ledger
+#   PARTS_LEDGER_TAG      the commit to run; deploy.sh sets it
+#   PARTS_LEDGER_PUBLISH  optional; where the plant's proxy reaches the desk, default 127.0.0.1:8112
+#   PARTS_LEDGER_SUBNET   optional; the compose network, default 10.231.0.0/24
+name: parts-ledger
+services:
+  parts-ledger:
+    image: ${PARTS_LEDGER_IMAGE:?set PARTS_LEDGER_IMAGE in .env}:${PARTS_LEDGER_TAG:?set PARTS_LEDGER_TAG}
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      PARTS_LEDGER_DATA_DIR: /data
+      PARTS_LEDGER_CONFIG: /data/workspace.json
+    # 127.0.0.1 unless the plant's proxy runs on another machine; then the one address it connects to,
+    # never 0.0.0.0. The desk has no logins of its own, so whoever reaches this port can approve invoices.
+    ports:
+      - "${PARTS_LEDGER_PUBLISH:-127.0.0.1:8112}:8112"
+    # The plant's data is one folder on the server, because its mail rule, ERP export job and IT write into it:
+    # workspace.json, catalogue.csv, the ledger, inbox/, exports/ and backups/. A deploy never touches it.
+    volumes:
+      - ./data:/data
+    networks:
+      - internal
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+# A fixed network, so a proxy on this machine reaches the desk from one known address: its gateway, 10.231.0.1
+# by default. If that range is in use on the server or the plant's network, set PARTS_LEDGER_SUBNET and change
+# PARTS_LEDGER_TRUSTED_PROXIES to the new gateway (the first address).
+networks:
+  internal:
+    ipam:
+      config:
+        - subnet: ${PARTS_LEDGER_SUBNET:-10.231.0.0/24}

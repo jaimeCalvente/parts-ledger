@@ -250,7 +250,23 @@ The settings that matter are `"profile": "industrial"`, `vat_rate`, `price_toler
 
 ### Running it in a plant
 
-[docs/plant-install.md](docs/plant-install.md) sets the industrial version up on one Windows PC or server: `deploy/install-plant.ps1` creates the data folder (workspace, catalogue, `inbox`, `exports`, `backups`, `logs`), prepares a self-contained Python environment with uv, and registers two scheduled tasks under the LOCAL SERVICE account: the desk at startup, restarted if it stops, and a nightly backup. Run it with `-WhatIf` first to see every step. The guide also covers the go-live checklist (shadow mode with `auto_approve` off first), restoring a backup, updates and rollback.
+Plants run Parts Ledger as a Docker image, built and updated the same way as every agency project:
+
+- **CI** (`.github/workflows/ci.yml`) runs ruff, the tests and a `docker build` on every push.
+- **Release** (`release.yml`): only a commit that passed CI on `main` becomes an image. It goes to GitHub's container registry, tagged with its full commit hash.
+- **The server never builds.** `compose.prod.yml` runs that image by hash. The plant's IT installs once with `server/first-start.sh` and updates or rolls back with `server/deploy.sh <hash>`. Nothing outside the plant connects in.
+- **People reach the desk through the plant's own reverse proxy.** The proxy handles TLS and sign-in; with `PARTS_LEDGER_USER_HEADER` set, the history and the posting record the signed-in person. The app's port stays on `127.0.0.1`.
+- **Data:** everything lives in one `data/` folder (workspace, catalogue, ledger, `inbox`, `exports`, `backups`), and `server/backup.sh` backs it up every night.
+
+Every setting is an environment variable, listed in `deploy/env.example`. Every deployment file has a test (`tests/test_deploy_files.py`, `tests/test_server_scripts.py`). [docs/plant-install.md](docs/plant-install.md) is the install guide, with the go-live checklist (shadow mode with `auto_approve` off first), restore, updates and rollback. It also has a Windows-only alternative without Docker (`deploy/install-plant.ps1`, scheduled tasks), which sits outside that flow.
+
+To try the image locally:
+
+```bash
+docker compose up -d --build --wait
+```
+
+This runs the industrial demo on <http://127.0.0.1:8112>, from the same Dockerfile the release uses.
 
 A backup can also be taken by hand while the desk runs. It uses SQLite's online backup and keeps the newest `--keep` dated folders:
 
@@ -284,11 +300,18 @@ The twelve industrial tests cover:
 - the inbox folder filing every document, a broken ERP export keeping the previous data, overlapping exports counting a receipt once, and the contract-price and currency checks;
 - a backup taken while the desk holds the ledger, and old backups pruned down to the number kept.
 
+The access and deployment tests cover:
+
+- `/health`, unknown host names and cross-site requests refused, and forwarded headers and the sign-in header trusted only from the configured proxy, with the signed-in name recorded in the history;
+- the desk starting from environment variables alone, as it does in the container;
+- the Dockerfile (pinned base, locked dependencies, non-root user, health check), `.dockerignore`, both compose files, `deploy/env.example` naming every setting the app and the server compose file read, and the CI and release workflows;
+- `first-start.sh`, `deploy.sh` and `backup.sh`: valid bash, a full commit hash only, a backup before every deploy, and the registry token kept out of every file.
+
 ## Limits
 
 - Text-based, unencrypted PDFs only, up to 30 pages and 5 MB. Scanned invoices need OCR first.
 - One layout per supplier. Wrapped item descriptions, credit notes and fractional quantities need another workflow. Partial deliveries are handled in the industrial profile only.
-- It is single-user and local, with no login and no direct link to an accounting system. The export is a plain CSV.
+- It has no logins of its own and no direct link to an accounting system; the export is a plain CSV. In a plant, the plant's proxy signs people in and the desk records who did what, but there are no roles or approval limits.
 - The model suggestion needs a local Ollama install. Without it, the description-based matcher is used.
 
 This is a portfolio project. The suppliers, plant, parts and orders are invented.

@@ -1,0 +1,23 @@
+# Local demo: the industrial Parts Ledger demo on http://127.0.0.1:8112, built from this folder's Dockerfile.
+# Run: docker compose up -d --build --wait
+# Demo mode uses the synthetic plant, supplier and invoices bundled in the image; never put real invoices in it.
+# A plant server uses compose.prod.yml instead.
+name: parts-ledger-demo
+services:
+  parts-ledger:
+    build: .
+    restart: unless-stopped
+    environment:
+      PARTS_LEDGER_DEMO: industrial
+    ports:
+      # 127.0.0.1 only: without it Docker publishes the port on every network interface of the machine.
+      - "127.0.0.1:8112:8112"
+    volumes:
+      - demo-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  demo-data:

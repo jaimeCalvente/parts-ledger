@@ -1,5 +1,6 @@
 import base64
 import csv
+import ipaddress
 import json
 import os
 import re
@@ -26,6 +27,12 @@ import industrial
 ROOT = Path(__file__).resolve().parent
 DEMO_DB = ROOT / "instance" / "ledger.sqlite3"
 DB = DEMO_DB
+# Who may reach the desk: the host names it answers, the proxies whose forwarded headers it trusts, and the
+# header in which such a proxy names the signed-in person. Set from the environment by configure_access().
+LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1"})
+ALLOWED_HOSTS = set(LOCAL_HOSTS)
+TRUSTED_PROXIES = []
+USER_HEADER = ""
 SMALL_BUSINESS_SAMPLES = {
     "01-clean": "Clean invoice",
     "02-unknown-code": "Unknown supplier code",
@@ -195,6 +202,16 @@ def configure_demo(name="small-business", workdir=None):
         SAMPLE_DIR, DB, INBOX, EXPORTS, EXTRA_RECEIPTS = ROOT / "samples", workdir / "ledger.sqlite3", None, None, []
         profile_path = ROOT / "data" / "demo.json"
     setup(profile_path)
+
+
+def configure_access(hosts="", proxies="", user_header=""):
+    """Comma-separated extra host names, trusted proxy addresses or networks, and the proxy's sign-in header."""
+    global ALLOWED_HOSTS, TRUSTED_PROXIES, USER_HEADER
+    ALLOWED_HOSTS = set(LOCAL_HOSTS) | {name.strip().lower() for name in hosts.split(",") if name.strip()}
+    TRUSTED_PROXIES = [ipaddress.ip_network(item.strip(), strict=False) for item in proxies.split(",") if item.strip()]
+    USER_HEADER = user_header.strip()
+    if USER_HEADER and not TRUSTED_PROXIES:
+        raise ValueError("A sign-in header is only trusted from a proxy: set PARTS_LEDGER_TRUSTED_PROXIES as well.")
 
 
 def valid_identifier(value):
@@ -754,7 +771,8 @@ def remember(db, invoice, line, part):
     return f"; rule saved: supplier code {code} means {part}"
 
 
-def update(invoice_id, payload):
+def update(invoice_id, payload, user=None):
+    """Apply one review action; user is the person a trusted proxy signed in, if the plant uses one."""
     if SETUP_ERROR:
         raise Problem("Fix the workspace configuration before changing an invoice.", 409)
     with connect(write=True) as db:
@@ -811,7 +829,7 @@ def update(invoice_id, payload):
             check = review(json.loads(json.dumps(current)), db, invoice_id)
             if current["status"] != "In review" or not check["ready"]:
                 raise Problem("Resolve every exception and resume review before approving.", 409)
-            post(db, invoice_id, current, check, "clerk")
+            post(db, invoice_id, current, check, user or "clerk")
             event = "Approved for accounting"
             if count_needed:
                 event += f" after verifying {len(current['lines'])} source rows"
@@ -821,14 +839,14 @@ def update(invoice_id, payload):
             current["touched"] = True
             if current["status"] == WAITING:
                 current["status"] = "In review"
-        current["history"].append({"event": event, "at": timestamp()})
+        current["history"].append({"event": event, "at": timestamp()} | ({"by": user} if user else {}))
         save(db, invoice_id, current)
         return review(current, db, invoice_id)
 
 
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
-        if self.command != "GET" or not self.path.startswith("/api/"):
+        if self.command != "GET" or not (self.path.startswith("/api/") or self.path == "/health"):
             super().log_message(format, *args)
 
     def output(self, body, mime, status=200, filename=None):
@@ -845,14 +863,35 @@ class Handler(BaseHTTPRequestHandler):
     def json_output(self, data, status=200):
         self.output(json.dumps(data).encode(), "application/json", status)
 
+    def from_proxy(self):
+        try:
+            address = ipaddress.ip_address(self.client_address[0])
+        except ValueError:
+            return False
+        return any(address in network for network in TRUSTED_PROXIES)
+
+    def check_access(self):
+        """Refuse unknown host names and cross-site requests; return the person a trusted proxy signed in."""
+        proxied = self.from_proxy()
+        host = ((proxied and self.headers.get("X-Forwarded-Host")) or self.headers.get("Host") or "").strip().lower()
+        if (urlsplit("//" + host).hostname or "") not in ALLOWED_HOSTS:
+            raise Problem("Open the ledger using its configured address.", 403)
+        scheme = "https" if proxied and self.headers.get("X-Forwarded-Proto", "").lower() == "https" else "http"
+        origin = self.headers.get("Origin")
+        if origin and origin.lower() != f"{scheme}://{host}":
+            raise Problem("Use the ledger from its own page.", 403)
+        if not USER_HEADER:
+            return None
+        user = (self.headers.get(USER_HEADER) or "").strip() if proxied else ""
+        if not valid_identifier(user):
+            if self.command == "POST":
+                raise Problem("Sign in through the plant's proxy before changing an invoice.", 403)
+            return None
+        return user
+
     def run(self, operation):
         try:
-            host = self.headers.get("Host", "").lower()
-            if host not in {f"localhost:{self.server.server_port}", f"127.0.0.1:{self.server.server_port}"}:
-                raise Problem("Open the private ledger using its local address.", 403)
-            origin = self.headers.get("Origin")
-            if origin and origin != "http://" + host:
-                raise Problem("Use the ledger on this computer.", 403)
+            self.user = self.check_access()
             operation()
         except Problem as error:
             self.json_output({"error": str(error)}, error.status)
@@ -864,6 +903,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def read(self):
         path = urlsplit(self.path).path
+        if path == "/health":
+            return self.health()
         if path in ("/", "/style.css", "/desk.js"):
             name = path[1:] or "index.html"
             mime = {"index.html": "text/html", "style.css": "text/css", "desk.js": "text/javascript"}[name]
@@ -922,6 +963,20 @@ class Handler(BaseHTTPRequestHandler):
                     return self.output(found["pdf"], "application/pdf" if pdf else "text/plain; charset=utf-8")
         raise Problem("Page not found.", 404)
 
+    def health(self):
+        """For Docker's health check: 503 only when the ledger cannot be read. A broken workspace or ERP export
+        is reported but stays healthy, so a deploy is not rolled back for a data problem."""
+        try:
+            with connect() as db:
+                db.execute("SELECT count(*) FROM invoices").fetchone()
+        except sqlite3.Error:
+            return self.json_output({"status": "error", "ledger": False}, 503)
+        waiting = 0
+        if INBOX and INBOX.is_dir():
+            waiting = sum(path.is_file() and path.suffix.lower() in (".pdf", ".xml") for path in INBOX.iterdir())
+        return self.json_output({"status": "ok", "ledger": True, "setup_error": bool(SETUP_ERROR),
+                                 "data_error": bool(DATA_ERROR), "inbox_waiting": waiting})
+
     def do_POST(self):
         self.run(self.write)
 
@@ -950,29 +1005,48 @@ class Handler(BaseHTTPRequestHandler):
                 if payload.get("digest") != invoice["digest"] or invoice["status"] == "Approved":
                     raise Problem("This source is no longer in review.", 409)
                 return self.json_output({"part": model_suggestion(invoice["lines"][index])})
-            return self.json_output(update(invoice_id, payload))
+            return self.json_output(update(invoice_id, payload, self.user))
         raise Problem("Page not found.", 404)
 
 
 if __name__ == "__main__":
-    parser = ArgumentParser(description="Parts Ledger local invoice review desk")
-    parser.add_argument("--port", type=int, default=8112)
+    # Every option can come from the environment (PARTS_LEDGER_*), which is how the container is configured;
+    # a command-line flag wins over the environment. deploy/env.example lists them all.
+    env = os.environ.get
+    demo_default = env("PARTS_LEDGER_DEMO", "").strip()
+    parser = ArgumentParser(description="Parts Ledger invoice review desk")
+    parser.add_argument("--port", type=int, default=int(env("PARTS_LEDGER_PORT") or 8112))
+    parser.add_argument("--host", default=env("PARTS_LEDGER_HOST") or "127.0.0.1",
+                        help="Address to listen on (0.0.0.0 only inside a container)")
     parser.add_argument("--demo", nargs="?", const="small-business", choices=("small-business", "industrial"),
+                        default=None if demo_default in ("", "0") else demo_default,
                         help="Use the bundled samples and a separate demo database (default: small-business)")
-    parser.add_argument("--config", type=Path, help="Workspace settings file for real invoices")
-    parser.add_argument("--poll", type=float, default=10, help="Seconds between inbox and ERP export checks")
+    parser.add_argument("--config", type=Path, default=env("PARTS_LEDGER_CONFIG") or None,
+                        help="Workspace settings file for real invoices")
+    parser.add_argument("--poll", type=float, default=float(env("PARTS_LEDGER_POLL") or 10),
+                        help="Seconds between inbox and ERP export checks")
     parser.add_argument("--backup", type=Path, help="Back up the live ledger into this folder, then exit")
     parser.add_argument("--keep", type=int, default=30, help="Dated backups to keep (with --backup)")
     config = parser.parse_args()
+    if config.demo not in (None, "small-business", "industrial"):
+        parser.error("PARTS_LEDGER_DEMO must be small-business, industrial or 0")
     if config.demo and config.config:
         parser.error("--config is for the live workspace")
     if config.backup and config.demo:
         parser.error("--backup is for the live workspace")
+    try:
+        configure_access(env("PARTS_LEDGER_ALLOWED_HOSTS", ""), env("PARTS_LEDGER_TRUSTED_PROXIES", ""),
+                         env("PARTS_LEDGER_USER_HEADER", ""))
+    except ValueError as error:
+        parser.error(str(error))
+    # In the container PARTS_LEDGER_DATA_DIR is /data: the demo ledger goes there, and so does the workspace.
+    data_dir = env("PARTS_LEDGER_DATA_DIR")
     if config.demo:
-        configure_demo(config.demo)
+        configure_demo(config.demo, Path(data_dir) / f"demo-{config.demo}" if data_dir else None)
     else:
-        local_home = Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share")
-        profile_path = (config.config or local_home / "Parts Ledger" / "workspace.json").expanduser().resolve()
+        local_home = Path(data_dir) if data_dir else (
+            Path(os.environ.get("LOCALAPPDATA") or Path.home() / ".local" / "share") / "Parts Ledger")
+        profile_path = (config.config or local_home / "workspace.json").expanduser().resolve()
         if profile_path.is_relative_to(ROOT):
             parser.error("Keep live workspace settings outside the repository")
         DB = profile_path.with_suffix(".ledger.sqlite3")
@@ -994,8 +1068,9 @@ if __name__ == "__main__":
         threading.Thread(target=watch, args=(max(config.poll, 1),), daemon=True).start()
         if INBOX:
             print(f"Watching {INBOX} for supplier invoices", flush=True)
-    server = ThreadingHTTPServer(("127.0.0.1", config.port), Handler)
-    print(f"Parts Ledger available at http://127.0.0.1:{config.port}", flush=True)
+    server = ThreadingHTTPServer((config.host, config.port), Handler)
+    print(f"Parts Ledger available at http://127.0.0.1:{config.port}"
+          + (f" (listening on {config.host})" if config.host != "127.0.0.1" else ""), flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
